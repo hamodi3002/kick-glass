@@ -1,21 +1,60 @@
 name: Build APK
-on: [push, workflow_dispatch]
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: unzip -o kick-glass.zip
+        with:
+          fetch-depth: 0
+
+      - name: Unzip latest project
+        run: |
+          ZIP=$(git log --pretty=format: --name-only --diff-filter=AMR -- '*.zip' | while read -r f; do [ -f "$f" ] && echo "$f" && break; done)
+          if [ -z "$ZIP" ]; then
+            echo "No .zip file found in repository"
+            exit 1
+          fi
+          echo "Using: $ZIP"
+          unzip -o "$ZIP" -x '.github/*'
+
+      - name: Bump version
+        run: |
+          BASE_VER=$(grep -oE 'versionName "[0-9]+\.[0-9]+' app/build.gradle | head -n1 | grep -oE '[0-9]+\.[0-9]+')
+          BASE_VER=${BASE_VER:-1.4}
+          NEW_VER="${BASE_VER}.${GITHUB_RUN_NUMBER}"
+          NEW_CODE=$((100 + GITHUB_RUN_NUMBER))
+          sed -i "s/versionCode .*/versionCode ${NEW_CODE}/; s/versionName .*/versionName \"${NEW_VER}\"/" app/build.gradle
+          echo "VERSION=${NEW_VER}" >> "$GITHUB_ENV"
+          echo "Building version: ${NEW_VER} (code ${NEW_CODE})"
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
+
       - run: yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
       - run: gradle assembleDebug --no-daemon
+
       - uses: actions/upload-artifact@v4
         with:
           name: kick-glass-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk kick-glass.apk
+          gh release create "v${VERSION}" kick-glass.apk --title "${VERSION}" --notes "Kick Glass v${VERSION}" --latest
