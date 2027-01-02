@@ -1,0 +1,86 @@
+name: Event list
+on:
+  schedule:
+    - cron: '3-59/5 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: event-list
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ask Kick who is live
+        env:
+          KICK_CLIENT_ID: ${{ secrets.KICK_CLIENT_ID }}
+          KICK_CLIENT_SECRET: ${{ secrets.KICK_CLIENT_SECRET }}
+        shell: node {0}
+        run: |
+          const fs = require('fs');
+          const API = 'https://api.kick.com/public';
+          const CATEGORY = 'Grand Theft Auto V (GTA)';
+          const TITLE = /!MT(?![a-z0-9_])|mystery\s*town/i;
+
+          async function json(url, options) {
+            const r = await fetch(url, options);
+            if (!r.ok) throw new Error(`HTTP ${r.status} ${url.split('?')[0]} ${(await r.text()).slice(0, 200)}`);
+            return r.json();
+          }
+
+          (async () => {
+            const { KICK_CLIENT_ID: id, KICK_CLIENT_SECRET: secret } = process.env;
+            if (!id || !secret) throw new Error('Secrets are missing');
+            const token = await json('https://id.kick.com/oauth/token', {
+              method: 'POST',
+              body: new URLSearchParams({ grant_type: 'client_credentials', client_id: id, client_secret: secret })
+            });
+            const auth = { headers: { Authorization: `Bearer ${token.access_token}`, Accept: 'application/json' } };
+
+            let cats = [];
+            try { cats = (await json(`${API}/v2/categories?name=${encodeURIComponent(CATEGORY)}`, auth)).data || []; }
+            catch (e) { console.log(e.message); }
+            if (!cats.length) cats = (await json(`${API}/v1/categories?q=${encodeURIComponent('Grand Theft Auto V')}`, auth)).data || [];
+            const cat = cats.find((c) => c.name === CATEGORY);
+            if (!cat) throw new Error('GTA category not found: ' + JSON.stringify(cats).slice(0, 300));
+
+            const found = new Map();
+            let cursor = '', total = 0;
+            for (let page = 0; page < 50; page++) {
+              const q = new URLSearchParams({ category_id: cat.id, limit: '100' });
+              if (cursor) q.set('cursor', cursor);
+              const res = await json(`${API}/v2/livestreams?${q}`, auth);
+              const list = res.data || [];
+              if (page === 0 && list[0]) console.log('Fields:', Object.keys(list[0]).join(', '));
+              total += list.length;
+              for (const s of list) {
+                const slug = s.slug || s.channel?.slug;
+                if (slug && TITLE.test(s.stream_title || s.title || '')) {
+                  found.set(slug, { slug, viewers: s.viewer_count || 0 });
+                }
+              }
+              cursor = res.pagination?.next_cursor;
+              if (!cursor || !list.length) break;
+            }
+
+            const streams = [...found.values()].sort((a, b) => b.viewers - a.viewers);
+            console.log(`GTA streams: ${total}, Mystery Town: ${streams.length}`);
+            fs.writeFileSync('event.json', JSON.stringify({
+              event: 'mystery-town-rp', updated_at: new Date().toISOString(), streams
+            }));
+          })().catch((e) => { console.error(e.message); process.exit(1); });
+
+      - name: Publish to data branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir out && cp event.json out/ && cd out
+          git init -q -b data
+          git config user.name github-actions
+          git config user.email github-actions@users.noreply.github.com
+          git add event.json
+          git commit -qm "Update event list"
+          git push -qf "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" data
