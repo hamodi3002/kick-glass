@@ -59,7 +59,12 @@ jobs:
               for (const s of list) {
                 const slug = s.slug || s.channel?.slug;
                 if (slug && TITLE.test(s.stream_title || s.title || '')) {
-                  found.set(slug, { slug, viewers: s.viewer_count || 0 });
+                  found.set(slug, {
+                    slug,
+                    viewers: s.viewer_count || 0,
+                    title: s.stream_title || s.title || '',
+                    picture: s.profile_picture || s.channel?.profile_picture || s.broadcaster?.profile_picture || ''
+                  });
                 }
               }
               cursor = res.pagination?.next_cursor;
